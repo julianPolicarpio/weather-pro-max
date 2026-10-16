@@ -156,3 +156,95 @@ def simulate(rows: list[dict], trades_by_ticker: dict, v: Variant) -> list[Resul
         f = fill(ps, trades_by_ticker.get(ps.ticker, ()))
         out.append(Result(ps, f, settle(ps, f)))
     return out
+
+
+def ci(results: list[Result]) -> dict:
+    """Mean profit per posted order with a city-day cluster-bootstrap 95 % CI."""
+    by = defaultdict(list)
+    for r in results:
+        by[r.posting.cluster].append(r.profit)
+    if not by:
+        return {"n": 0, "mean": None, "lo": None, "hi": None}
+    mean, lo, hi = cluster_bootstrap(by, n_boot=2000, seed=0)
+    return {"n": len(results), "mean": mean, "lo": lo, "hi": hi}
+
+
+def adverse_selection(results: list[Result], n_boot: int = 2000, seed: int = 0) -> dict:
+    """Win rate of filled postings minus win rate of all postings (negative: fills come from informed sellers)."""
+    by = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])     # posted, posted won, filled, filled won
+    for r in results:
+        c = by[r.posting.cluster]
+        c[0] += 1
+        c[1] += r.posting.won
+        if r.filled_at is not None:
+            c[2] += 1
+            c[3] += r.posting.won
+    a = np.array(list(by.values()), dtype=float)
+    if len(a) == 0 or a[:, 2].sum() == 0:
+        return {"hit_all": None, "hit_filled": None, "diff": None, "lo": None, "hi": None}
+
+    def rates(m):
+        return m[:, 3].sum() / m[:, 2].sum(), m[:, 1].sum() / m[:, 0].sum()
+    rng = np.random.default_rng(seed)
+    boots = []
+    for idx in rng.integers(0, len(a), size=(n_boot, len(a))):
+        m = a[idx]
+        if m[:, 2].sum() > 0:
+            f, al = rates(m)
+            boots.append(f - al)
+    hit_filled, hit_all = rates(a)
+    return {"hit_all": float(hit_all), "hit_filled": float(hit_filled), "diff": float(hit_filled - hit_all),
+            "lo": float(np.percentile(boots, 2.5)), "hi": float(np.percentile(boots, 97.5))}
+
+
+def policy(results: list[Result]) -> tuple[list[Result], list[Result]]:
+    """The <= POLICY_PER_DAY postings a bot would place per UTC day, and the single shadow pick per day."""
+    by_day = defaultdict(list)
+    for r in results:
+        by_day[r.posting.posted_at.date()].append(r)
+    picks, shadows = [], []
+    for day in sorted(by_day):
+        ranked = sorted(by_day[day], key=lambda r: (r.posting.posted_at, -r.posting.spread, r.posting.ticker))
+        picks += ranked[:POLICY_PER_DAY]
+        shadows.append(ranked[0])
+    return picks, shadows
+
+
+def summary(results: list[Result]) -> dict:
+    filled = [r for r in results if r.filled_at is not None]
+    picks, shadows = policy(results)
+    return {"primary": ci(results),
+            "fills": len(filled),
+            "fill_rate": len(filled) / len(results) if results else None,
+            "adverse_selection": adverse_selection(results),
+            "pre_day": ci([r for r in results if r.posting.pre_day]),
+            "same_day": ci([r for r in results if not r.posting.pre_day]),
+            "band_60_85": ci([r for r in results if r.posting.mid < 0.85 - EPS]),
+            "band_85_95": ci([r for r in results if r.posting.mid >= 0.85 - EPS]),
+            "policy": ci(picks),
+            "shadow": ci(shadows)}
+
+
+def passes(s: dict) -> bool:
+    lo = s["primary"]["lo"]
+    return lo is not None and lo > 0
+
+
+def choose(by_variant: dict) -> Variant:
+    """Highest mean profit per posted order; ties: more fills, then GRID order."""
+    def rank(item):
+        i, v = item
+        rs = by_variant.get(v, [])
+        mean = sum(r.profit for r in rs) / len(rs) if rs else float("-inf")
+        fills = sum(r.filled_at is not None for r in rs)
+        return (-mean, -fills, i)
+    return min(enumerate(GRID), key=rank)[1]
+
+
+def fingerprint(rows: list[dict], trades_by_ticker: dict) -> str:
+    h = hashlib.sha256()
+    for r in sorted(rows, key=lambda r: (r["ticker"], r["asof_utc"])):
+        h.update(json.dumps([r["ticker"], r["asof_utc"], r["bid"], r["ask"], r["won"]]).encode())
+    for t in sorted(trades_by_ticker):
+        h.update(f"{t}:{len(trades_by_ticker[t])}".encode())
+    return h.hexdigest()[:16]
