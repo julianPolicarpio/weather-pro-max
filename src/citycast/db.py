@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS decision_rows (ticker TEXT, asof_utc TEXT, event_tick
   PRIMARY KEY (ticker, asof_utc));
 CREATE TABLE IF NOT EXISTS gate_scores (contender TEXT, ticker TEXT, asof_utc TEXT, p_win REAL NOT NULL,
   PRIMARY KEY (contender, ticker, asof_utc));
+CREATE TABLE IF NOT EXISTS kalshi_trades (trade_id TEXT PRIMARY KEY, ticker TEXT NOT NULL,
+  created_utc TEXT NOT NULL, yes_price REAL NOT NULL, contracts REAL NOT NULL, taker_side TEXT);
+CREATE INDEX IF NOT EXISTS idx_kt_ticker ON kalshi_trades (ticker, created_utc);
+CREATE TABLE IF NOT EXISTS kalshi_trades_fetched (ticker TEXT PRIMARY KEY, n INTEGER NOT NULL,
+  fetched_at TEXT NOT NULL);
 """
 
 
