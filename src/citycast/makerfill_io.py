@@ -79,7 +79,10 @@ def _inputs(conn, stations, start, end):
 
 
 def run_dev(conn, stations: dict, report_path, now_iso) -> dict:
+    ensure_holdout_not_run(conn)
     cand, excluded, rows, trades = _inputs(conn, stations, mf.DEV_START, mf.DEV_END)
+    if not rows:
+        raise RuntimeError("no development rows with a completed trade fetch; run trades-backfill first")
     by_variant = {v: mf.simulate(rows, trades, v) for v in mf.GRID}
     choice = mf.choose(by_variant)
     fp = mf.fingerprint(rows, trades)
@@ -97,7 +100,10 @@ def run_holdout(conn, stations: dict, report_path, now_iso) -> dict:
     ensure_holdout_not_run(conn)
     choice, fp = load_choice(conn)
     cand, excluded, rows, trades = _inputs(conn, stations, mf.HOLD_START, mf.HOLD_END)
-    if cand and excluded / len(cand) > MAX_MISSING:
+    if not cand:
+        raise RuntimeError("no holdout candidate tickers; build decision_rows for the holdout window and "
+                           "run trades-backfill first")
+    if excluded / len(cand) > MAX_MISSING:
         raise RuntimeError(f"{excluded} of {len(cand)} holdout tickers missing a trade fetch "
                            f"(> {MAX_MISSING:.0%}); run trades-backfill again")
     s = mf.summary(mf.simulate(rows, trades, choice))

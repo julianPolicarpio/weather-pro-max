@@ -227,7 +227,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"tickers": len(tickers), **s}))
             return 1 if s["errors"] else 0
         if args.cmd == "makerfill-dev":
-            out = makerfill_io.run_dev(conn, stations, REPORT_DIR / f"makerfill-dev-{date.today()}.md", utcnow_iso)
+            try:
+                out = makerfill_io.run_dev(conn, stations, REPORT_DIR / f"makerfill-dev-{date.today()}.md",
+                                           utcnow_iso)
+            except RuntimeError as e:
+                print(json.dumps({"status": "refused", "error": str(e)}))
+                return 2
             print(json.dumps(out))
             return 0
         if args.cmd == "makerfill-holdout":

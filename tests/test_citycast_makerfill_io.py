@@ -123,3 +123,46 @@ def test_cli_trades_backfill_uses_candidates(tmp_path, monkeypatch, capsys):
     assert cli.main(["--db", str(path), "trades-backfill"]) == 0
     assert seen["keys"] == ["DEV1", "HOLD1"] and seen["workers"] == cli.CANDLE_WORKERS
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["tickers"] == 2
+
+
+def test_holdout_refuses_with_zero_candidates_and_stays_unspent(tmp_path):
+    with closing(db.connect(tmp_path / "h.db")) as c:
+        seed_market(c, "DEV1", "2026-04-15", "2026-04-16T04:59:00+00:00", "2026-04-15T13:00:00+00:00",
+                    0.70, 0.74, 1, trades=[("2026-04-15T14:00:00+00:00", 0.71, "no")])
+        io.store_choice(c, mf.GRID[0], "fp", lambda: "t")
+        report = tmp_path / "r.md"
+        with pytest.raises(RuntimeError, match="no holdout candidate"):
+            io.run_holdout(c, STATIONS, report, lambda: "t")
+        assert c.execute("SELECT 1 FROM meta WHERE key=?", (io.HOLDOUT_KEY,)).fetchone() is None
+        assert not report.exists()
+
+
+def test_dev_refuses_after_holdout_and_keeps_choice(tmp_path):
+    with closing(db.connect(tmp_path / "h.db")) as c:
+        seed_dev_and_holdout(c)
+        io.store_choice(c, mf.GRID[3], "fp0", lambda: "t0")
+        before = c.execute("SELECT value FROM meta WHERE key=?", (io.CHOICE_KEY,)).fetchone()[0]
+        c.execute("INSERT INTO meta VALUES (?, 'x')", (io.HOLDOUT_KEY,))
+        c.commit()
+        with pytest.raises(RuntimeError, match="already run"):
+            io.run_dev(c, STATIONS, tmp_path / "r.md", lambda: "t1")
+        assert c.execute("SELECT value FROM meta WHERE key=?", (io.CHOICE_KEY,)).fetchone()[0] == before
+
+
+def test_dev_refuses_on_empty_db_and_stores_no_choice(tmp_path):
+    with closing(db.connect(tmp_path / "h.db")) as c:
+        report = tmp_path / "r.md"
+        with pytest.raises(RuntimeError, match="no development rows"):
+            io.run_dev(c, STATIONS, report, lambda: "t")
+        assert c.execute("SELECT 1 FROM meta WHERE key=?", (io.CHOICE_KEY,)).fetchone() is None
+        assert not report.exists()
+
+
+def test_cli_dev_refuses_on_empty_db(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "REPORT_DIR", tmp_path)
+    path = tmp_path / "h.db"
+    with closing(db.connect(path)) as c:
+        c.commit()
+    assert cli.main(["--db", str(path), "makerfill-dev"]) == 2
+    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert out["status"] == "refused" and "no development rows" in out["error"]
