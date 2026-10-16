@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from citycast import (coverage, dataset, db, decisions, evaluate, final_report, gate_eval, laya_io, live, meta,
-                      walkforward)
+from citycast import (coverage, dataset, db, decisions, evaluate, final_report, gate_eval, laya_io, live, makerfill,
+                      makerfill_io, meta, walkforward)
 from citycast.backfill import run_chunks
 from citycast.features import FeatureContext
 from citycast.fingerprint import code_fingerprint
 from citycast.http import Paced
-from citycast.sources import cli_reports, kalshi_candles, kalshi_markets, mos, obs
+from citycast.sources import cli_reports, kalshi_candles, kalshi_markets, kalshi_trades, mos, obs
 from citycast.stations import load_stations, series_index
 from highcast.timeutil import utcnow_iso
 
@@ -100,6 +100,11 @@ def main(argv: list[str] | None = None) -> int:
                       help="score: B2, L0 or L1; import-scores: L0 or L1 (L1 also needs a pinned --model-ref)")
     gate.add_argument("--model-ref")
     gate.add_argument("--force", action="store_true")
+    tb = sub.add_parser("trades-backfill", help="maker favourites: Kalshi trade tape for candidate tickers")
+    tb.add_argument("--start", default=makerfill.DEV_START)
+    tb.add_argument("--end", default=makerfill.HOLD_END)
+    sub.add_parser("makerfill-dev", help="maker favourites: run the 12-variant grid on development data")
+    sub.add_parser("makerfill-holdout", help="maker favourites: the once-only holdout run")
     args = p.parse_args(argv)
     if args.cmd == "gate" and args.action == "score":
         if not args.contender:
@@ -215,6 +220,25 @@ def main(argv: list[str] | None = None) -> int:
             out.update({m: live.predict(conn, ctx, m, now, skip) for m in ("high", "low")})
             print(json.dumps(out))
             return 3 if skip else 0
+        if args.cmd == "trades-backfill":
+            tickers = makerfill_io.candidate_tickers(conn, args.start, args.end)
+            s = run_chunks(conn, kalshi_trades.chunks(Paced(), tickers, utcnow_iso), now_iso=utcnow_iso,
+                           workers=CANDLE_WORKERS)
+            print(json.dumps({"tickers": len(tickers), **s}))
+            return 1 if s["errors"] else 0
+        if args.cmd == "makerfill-dev":
+            out = makerfill_io.run_dev(conn, stations, REPORT_DIR / f"makerfill-dev-{date.today()}.md", utcnow_iso)
+            print(json.dumps(out))
+            return 0
+        if args.cmd == "makerfill-holdout":
+            try:
+                out = makerfill_io.run_holdout(conn, stations, REPORT_DIR / f"makerfill-holdout-{date.today()}.md",
+                                               utcnow_iso)
+            except RuntimeError as e:
+                print(json.dumps({"status": "refused", "error": str(e)}))
+                return 2
+            print(json.dumps(out))
+            return 0
         if args.cmd == "decisions" and args.action == "build":
             print(json.dumps({"rows": decisions.build(conn, stations)}))
             return 0
