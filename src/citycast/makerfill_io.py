@@ -106,6 +106,8 @@ def run_holdout(conn, stations: dict, report_path, now_iso) -> dict:
     if excluded / len(cand) > MAX_MISSING:
         raise RuntimeError(f"{excluded} of {len(cand)} holdout tickers missing a trade fetch "
                            f"(> {MAX_MISSING:.0%}); run trades-backfill again")
+    if not rows:
+        raise RuntimeError("no holdout rows survived the station filter; check config/citycast_stations.yaml")
     s = mf.summary(mf.simulate(rows, trades, choice))
     run_at = now_iso()
     path = Path(report_path)

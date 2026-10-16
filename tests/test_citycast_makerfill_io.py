@@ -166,3 +166,13 @@ def test_cli_dev_refuses_on_empty_db(tmp_path, monkeypatch, capsys):
     assert cli.main(["--db", str(path), "makerfill-dev"]) == 2
     out = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert out["status"] == "refused" and "no development rows" in out["error"]
+
+
+def test_holdout_refuses_when_no_rows_survive_and_stays_unspent(tmp_path):
+    with closing(db.connect(tmp_path / "h.db")) as c:
+        seed_dev_and_holdout(c)
+        io.store_choice(c, mf.GRID[0], "fp", lambda: "t")
+        with pytest.raises(RuntimeError, match="no holdout rows"):
+            io.run_holdout(c, {}, tmp_path / "r.md", lambda: "t")      # no station config: every row dropped
+        assert c.execute("SELECT 1 FROM meta WHERE key=?", (io.HOLDOUT_KEY,)).fetchone() is None
+        assert not (tmp_path / "r.md").exists()
